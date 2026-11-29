@@ -939,7 +939,6 @@ function tokenBytes(wide,funcBase=0,parts=false){
   if(parts)return {types:[type(4,true),type(3,true),type(12,true),type(6,true)],funcs:[0,1,1,2,2,3],exports:[['scan',funcBase],['intern',funcBase+3],['old',funcBase+4]],bodies:[scan,equal,lcp,intern,oldIntern,lookup]};
   return new Uint8Array([0,97,115,109,1,0,0,0,...sec(1,[4,...type(4,true),...type(3,true),...type(12,true),...type(6,true)]),...sec(2,[1,...str('env'),...str('memory'),2,0,0]),...sec(3,[6,0,1,1,2,2,3]),...sec(7,[3,...str('scan'),0,0,...str('intern'),0,3,...str('old'),0,4]),...sec(10,[6,...u(scan.length),...scan,...u(equal.length),...equal,...u(lcp.length),...lcp,...u(intern.length),...intern,...u(oldIntern.length),...oldIntern,...u(lookup.length),...lookup])]);
 }
-let encoder;
 // Keep native tokens and the certified partition in the same linear
 // memory. The first scratch area is also the renderer's keep list.
 function partitionLayout(full,n,m,size){
@@ -962,18 +961,20 @@ function tokenizeLarge(oldText,newText){
   if(!tokenMemory)tokenMemory=new WebAssembly.Memory({initial:1,maximum:1024});
   let wide=false,unit=1,b,oa,ob,table,full,buf;
   function layout(){
-    b=align(oldText.length*unit);oa=align(b+newText.length*unit);ob=oa+4*(cap+65);table=ob+4*(cap+1);full=table+131072*8+4*(cap+1);
+    b=align(oldText.length*unit+4);oa=align(b+newText.length*unit+4);ob=oa+4*(cap+65);table=ob+4*(cap+1);full=table+131072*8+4*(cap+1);
     const pages=Math.ceil(full/65536),old=tokenMemory.buffer.byteLength/65536;if(pages>old)tokenMemory.grow(pages-old);
     buf=tokenMemory.buffer;
   }
   layout();
-  if(!encoder)encoder=new TextEncoder();
-  // ASCII writes losslessly in a single pass. Non-ASCII or isolated
-  // surrogates cannot have both all code units read and exactly as many
-  // UTF-8 bytes written; for those inputs use UTF-16LE instead.
-  const ares=encoder.encodeInto(oldText,new Uint8Array(buf,0,oldText.length));
-  const bres=encoder.encodeInto(newText,new Uint8Array(buf,b,newText.length));
-  if(ares.read!==oldText.length||ares.written!==oldText.length||bres.read!==newText.length||bres.written!==newText.length){
+  // A bounded UTF-8 write is faster than encodeInto here. Reserve
+  // four extra bytes: the first code-point boundary beyond the UTF-16
+  // length must fit, because UTF-8 code points have at most four bytes.
+  // Thus a write of exactly that length proves every code unit ASCII.
+  const al=oldText.length,bl=newText.length;
+  const bytes=Buffer.from(buf);
+  const aw=bytes.write(oldText,0,al+4,'utf8');
+  const bw=bytes.write(newText,b,bl+4,'utf8');
+  if(aw!==al||bw!==bl){
     wide=true;unit=2;layout();
     Buffer.from(buf,0,oldText.length*2).write(oldText,0,oldText.length*2,'utf16le');
     Buffer.from(buf,b,newText.length*2).write(newText,0,newText.length*2,'utf16le');
